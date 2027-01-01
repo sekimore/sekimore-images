@@ -11,7 +11,8 @@ Without --debian, the newest dated folder of trixie's cloud images; without --go
 stable release; without --rust, the newest stable Rust; without --snapshot, today at 00:00 UTC.
 
 The sha512 of the Debian images come from the folder's SHA512SUMS, whose signature
-(SHA512SUMS.sign) must be good by the key in vm/keys/debian-cloud-images.asc, and nothing else.
+(SHA512SUMS.sign) must be good by the key in vm/keys/debian-cloud-images.asc (one key, with the
+fingerprint in vm/keys/debian-cloud-images.fingerprint), and nothing else.
 The Go sha256 come from go.dev's list: the summary (--summary, for the pull request) shows them for
 a person to compare. The release workflow then takes nothing else.
 """
@@ -30,6 +31,7 @@ GO = "https://go.dev/dl/?mode=json"
 RUST = "https://static.rust-lang.org/dist/channel-rust-stable.toml"
 SNAPSHOT = "https://snapshot.debian.org/archive/debian/%s/dists/trixie/InRelease"
 KEY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keys", "debian-cloud-images.asc")
+FPR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keys", "debian-cloud-images.fingerprint")
 UA = {"User-Agent": "sekimore-images-pin"}
 
 
@@ -63,23 +65,42 @@ def newest_rust(channel):
     return m.group(1)
 
 
-def verified_sums(sums, sign, key=KEY):
-    """SHA512SUMS as {file: sha512}, when its detached signature is good by the pinned key."""
-    if not os.path.exists(key):
-        sys.exit("no %s: the key that signs Debian's cloud images is not pinned yet" % key)
+def verified_sums(sums, sign, key=KEY, fpr_file=FPR):
+    """SHA512SUMS as {file: sha512}, when its detached signature is good by the pinned key: the key
+    file holds exactly one primary key, whose fingerprint is the pinned one, and gpgv's VALIDSIG
+    names that primary key."""
+    for f in (key, fpr_file):
+        if not os.path.exists(f):
+            sys.exit("no %s: the key that signs Debian's cloud images is not pinned yet" % f)
+    want = open(fpr_file).read().split()
+    if len(want) != 1 or not re.fullmatch(r"[0-9A-F]{40}|[0-9A-F]{64}", want[0]):
+        sys.exit("%s: not one fingerprint (40 or 64 upper-case hex digits)" % fpr_file)
+    want = want[0]
     with tempfile.TemporaryDirectory() as d:
+        # its own GNUPGHOME: no keyring of the runner counts
+        env = dict(os.environ, GNUPGHOME=d)
+        shown = subprocess.run(["gpg", "--batch", "--with-colons", "--show-keys", key], capture_output=True, text=True, env=env, check=True).stdout
+        lines = shown.splitlines()
+        pubs = [i for i, line in enumerate(lines) if line.startswith("pub:")]
+        if len(pubs) != 1:
+            sys.exit("%s: %d keys, not one" % (key, len(pubs)))
+        fprs = [line.split(":")[9] for line in lines[pubs[0] + 1:] if line.startswith("fpr:")]
+        if not fprs or fprs[0] != want:
+            sys.exit("%s: the key is %s, not the pinned %s" % (key, fprs[0] if fprs else "?", want))
         ring = os.path.join(d, "ring.gpg")
         with open(key, "rb") as k, open(ring, "wb") as r:
-            subprocess.run(["gpg", "--batch", "--dearmor"], stdin=k, stdout=r, check=True, env=dict(os.environ, GNUPGHOME=d))
+            subprocess.run(["gpg", "--batch", "--dearmor"], stdin=k, stdout=r, check=True, env=env)
         for name, b in (("SHA512SUMS", sums), ("SHA512SUMS.sign", sign)):
             with open(os.path.join(d, name), "wb") as f:
                 f.write(b)
-        # its own GNUPGHOME: no keyring of the runner counts
-        env = dict(os.environ, GNUPGHOME=d)
-        v = subprocess.run(["gpgv", "--keyring", ring, os.path.join(d, "SHA512SUMS.sign"), os.path.join(d, "SHA512SUMS")],
+        v = subprocess.run(["gpgv", "--status-fd", "1", "--keyring", ring, os.path.join(d, "SHA512SUMS.sign"), os.path.join(d, "SHA512SUMS")],
                            capture_output=True, text=True, env=env)
         if v.returncode != 0:
             sys.exit("SHA512SUMS: the signature is not good by %s:\n%s" % (key, v.stderr))
+        # [GNUPG:] VALIDSIG <key fpr> <date> <time> <expire> <ver> <r> <pk algo> <hash algo> <class> <primary fpr>
+        valid = [line.split() for line in v.stdout.splitlines() if line.startswith("[GNUPG:] VALIDSIG ")]
+        if len(valid) != 1 or valid[0][-1] != want:
+            sys.exit("SHA512SUMS: not signed by the pinned key %s:\n%s" % (want, v.stdout))
     out = {}
     for line in sums.decode().splitlines():
         parts = line.split()
