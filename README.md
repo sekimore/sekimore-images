@@ -51,7 +51,9 @@ docker buildx build --build-arg CHROMIUM=1 dev
 - The base image is pinned by digest.
 - uv and mise downloads are checked against pinned sha256 sums.
 - rustup-init is checked against the sum published beside it.
-- git-delta and the AWS CLI are fetched by version over TLS; their upstreams publish no sums usable here.
+- git-delta is checked against a pinned sha256.
+- The AWS CLI zip is checked with its GPG signature against the AWS CLI team key embedded in the repository (fingerprint in the Dockerfile; the key expires 2027-07-01).
+- oh-my-zsh and its three plugins are pinned by commit.
 
 ## Release
 
@@ -59,7 +61,7 @@ docker buildx build --build-arg CHROMIUM=1 dev
 git tag dev-v0.1.0 && git push origin dev-v0.1.0
 ```
 
-Workflows run only on a `dev-v*` tag or by hand. Action SHAs marked `PLACEHOLDER` in `.github/workflows/release.yml` must be filled in first; the build fails while any remain.
+Workflows run only on a `dev-v*` tag. A manual run must start from such a tag and refuses to overwrite a published version.
 
 ## Licence
 

@@ -6,10 +6,6 @@ on:
   push:
     tags: ["dev-v*"]
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Version without the dev-v prefix (for example 0.1.0)"
-        required: true
 
 permissions:
   contents: read
@@ -23,18 +19,29 @@ env:
 
 jobs:
   version:
+    # A manual run must start from a dev-v* tag, never from a branch.
+    if: startsWith(github.ref, 'refs/tags/dev-v')
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
       - id: v
         env:
-          INPUT: ${{ inputs.version }}
           REF: ${{ github.ref_name }}
         run: |
-          if [ -n "$INPUT" ]; then v="$INPUT"; else v="${REF#dev-v}"; fi
+          v="${REF#dev-v}"
           printf '%s' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || { echo "bad version: $v" >&2; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      # A manual run must not overwrite a published version (and so not `latest` either).
+      - name: Refuse to overwrite a published version
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          V: ${{ steps.v.outputs.version }}
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:$V" > /dev/null 2>&1; then
+            echo "$IMAGE:$V already exists" >&2; exit 1
+          fi
 
   build:
     needs: version
@@ -42,22 +49,12 @@ jobs:
     permissions:
       contents: read
       packages: write
-      id-token: write
-      attestations: write
     strategy:
       fail-fast: false
       matrix:
         flavour: [base, chromium, tauri, aws]
     steps:
-      # Actions are pinned by full commit SHA. PLACEHOLDER entries must be
-      # replaced before the first release; the first step fails otherwise.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Refuse placeholders
-        run: |
-          if grep -rIn -e '@[P]LACEHOLDER' -e 'sha256:[P]LACEHOLDER' dev/Dockerfile .github/workflows/release.yml; then
-            echo "placeholder digest or action SHA found" >&2; exit 1
-          fi
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1

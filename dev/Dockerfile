@@ -6,9 +6,9 @@
 #   TAURI     libraries needed to build and test Tauri apps on Linux
 #   AWS       AWS CLI v2
 #
-# Every download is pinned by version and checked with sha256 where the
-# upstream publishes a sum. Rust and (optionally) the AWS CLI are the
-# exceptions; see README.md.
+# Every download is pinned by version and checked: sha256 for uv, mise and
+# git-delta, a GPG signature for the AWS CLI, the published sum for rustup-init.
+# Git clones are pinned by commit.
 #
 # The digest below is the multi-arch index of debian:trixie.
 # Update: docker buildx imagetools inspect debian:trixie
@@ -30,6 +30,15 @@ ARG PYTHON_VERSION=3.14
 ARG SHELLCHECK_VERSION=0.11.0
 ARG RUST_VERSION=1.89.0
 ARG DELTA_VERSION=0.18.2
+ARG DELTA_SHA256_amd64=1658c7b61825d411b50734f34016101309e4b6e7f5799944cf8e4ac542cebd7f
+ARG DELTA_SHA256_arm64=937781aa7788e1510858743fff6c9a8b4a69fe0a22a7c8a69493e633227939a9
+ARG AWSCLI_VERSION=2.44.11
+# Fingerprint of the AWS CLI team key (dev/aws-cli-team.asc). The key expires 2027-07-01.
+ARG AWSCLI_SIGNER_FPR=FB5DB77FD5C118B80511ADA8A6310ACC4672475C
+ARG OHMYZSH_REF=632ed7fc4db05c69070e0aae261a16c0401ce89a
+ARG ZSH_COMPLETIONS_REF=642da3a1c6b7b34e1b1d8a04cc485e7c0f7ef100
+ARG ZSH_AUTOSUGGESTIONS_REF=85919cd1ffa7d2d5412f6d3fe437ebdbeeec4fc5
+ARG FAST_SYNTAX_HIGHLIGHTING_REF=4672ad5dd9ad68a7effc1476d65afb7c584ce2b3
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
@@ -44,8 +53,14 @@ RUN pkgs="zsh git openssh-client build-essential pkg-config fzf iproute2 iputils
  apt-get -qq install -y --no-install-recommends $pkgs; \
  apt-get clean; rm -rf /var/lib/apt/lists/*
 
-# git-delta. The project publishes no checksums; the .deb is fetched by version over TLS.
-RUN curl -fsSL -o /tmp/delta.deb "https://github.com/dandavison/delta/releases/download/$DELTA_VERSION/git-delta_${DELTA_VERSION}_${TARGETARCH}.deb"; \
+# git-delta (sha256 checked).
+RUN case "$TARGETARCH" in \
+   arm64) sha=$DELTA_SHA256_arm64 ;; \
+   amd64) sha=$DELTA_SHA256_amd64 ;; \
+   *) echo "unsupported CPU: $TARGETARCH" >&2; exit 1 ;; \
+ esac; \
+ curl -fsSL -o /tmp/delta.deb "https://github.com/dandavison/delta/releases/download/$DELTA_VERSION/git-delta_${DELTA_VERSION}_${TARGETARCH}.deb"; \
+ echo "$sha  /tmp/delta.deb" | sha256sum -c --quiet; \
  dpkg -i /tmp/delta.deb; rm -f /tmp/delta.deb
 
 # uv (sha256 checked), then Python through uv.
@@ -102,14 +117,24 @@ RUN case "$TARGETARCH" in \
  rm -f /tmp/rustup-init; \
  chmod -R a-w /opt/rustup /opt/cargo
 
-# AWS CLI v2 (AWS=1). AWS publishes a detached GPG signature, not a checksum; it is not verified here.
+# AWS CLI v2 (AWS=1), pinned by version. The zip's detached signature is checked
+# against the AWS CLI team key embedded in this repository, whose fingerprint
+# must equal AWSCLI_SIGNER_FPR.
+COPY aws-cli-team.asc /tmp/aws-cli-team.asc
 RUN if [ -n "$AWS" ]; then \
    case "$TARGETARCH" in arm64) machine=aarch64 ;; amd64) machine=x86_64 ;; *) echo "unsupported CPU: $TARGETARCH" >&2; exit 1 ;; esac; \
-   curl -fsSL -o /tmp/aws.zip "https://awscli.amazonaws.com/awscli-exe-linux-$machine.zip"; \
+   url="https://awscli.amazonaws.com/awscli-exe-linux-$machine-$AWSCLI_VERSION.zip"; \
+   curl -fsSL -o /tmp/aws.zip "$url"; \
+   curl -fsSL -o /tmp/aws.zip.sig "$url.sig"; \
+   export GNUPGHOME; GNUPGHOME=$(mktemp -d); \
+   gpg --batch --quiet --import /tmp/aws-cli-team.asc; \
+   gpg --batch --with-colons --fingerprint | grep -q "^fpr:::::::::$AWSCLI_SIGNER_FPR:"; \
+   gpg --batch --status-fd 1 --verify /tmp/aws.zip.sig /tmp/aws.zip | grep -q "^\[GNUPG:\] VALIDSIG $AWSCLI_SIGNER_FPR "; \
    unzip -q /tmp/aws.zip -d /tmp; \
    /tmp/aws/install > /dev/null; \
-   rm -rf /tmp/aws.zip /tmp/aws; \
- fi
+   rm -rf /tmp/aws.zip /tmp/aws.zip.sig /tmp/aws "${GNUPGHOME:?}"; \
+ fi; \
+ rm -f /tmp/aws-cli-team.asc
 
 # PATH, zsh, and the dev user (uid 1000).
 RUN cat > /etc/profile.d/10-dev.sh <<'E'
@@ -137,13 +162,13 @@ ENV MISE_SYSTEM_DATA_DIR=/opt/mise RUSTUP_HOME=/opt/rustup \
 USER dev
 WORKDIR /home/dev
 RUN umask 022; \
- clone() { git clone -q --depth 1 "https://github.com/$1.git" "$2"; }; \
- clone ohmyzsh/ohmyzsh .oh-my-zsh; \
+ clone() { git init -q "$3"; git -C "$3" fetch -q --depth 1 "https://github.com/$1.git" "$2"; git -C "$3" checkout -q FETCH_HEAD; }; \
+ clone ohmyzsh/ohmyzsh "$OHMYZSH_REF" .oh-my-zsh; \
  chmod -R go-w .oh-my-zsh; \
  p=.oh-my-zsh/custom/plugins; \
- clone zsh-users/zsh-completions $p/zsh-completions; \
- clone zsh-users/zsh-autosuggestions $p/zsh-autosuggestions; \
- clone zdharma-continuum/fast-syntax-highlighting $p/fast-syntax-highlighting; \
+ clone zsh-users/zsh-completions "$ZSH_COMPLETIONS_REF" $p/zsh-completions; \
+ clone zsh-users/zsh-autosuggestions "$ZSH_AUTOSUGGESTIONS_REF" $p/zsh-autosuggestions; \
+ clone zdharma-continuum/fast-syntax-highlighting "$FAST_SYNTAX_HIGHLIGHTING_REF" $p/fast-syntax-highlighting; \
  mkdir -p .local/share/mise/installs .local/share/mise/shims .local/bin
 COPY --chown=dev:dev <<'Z' /home/dev/.zshrc
 export ZSH="$HOME/.oh-my-zsh"
