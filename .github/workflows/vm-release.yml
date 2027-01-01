@@ -69,14 +69,16 @@ jobs:
           b, g = p["base"][arch], p["go"][arch]
           ok = (re.fullmatch(r"[0-9a-f]{40}", c) and re.fullmatch(r"[0-9]{8}-[0-9]{4}", folder)
                 and re.fullmatch(r"[0-9a-f]{128}", b["sha512"]) and re.fullmatch(r"1\.[0-9]+\.[0-9]+", go)
-                and re.fullmatch(r"[0-9a-f]{64}", g["sha256"]))
+                and re.fullmatch(r"[0-9a-f]{64}", g["sha256"])
+                and re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", p["debian_snapshot"]))
           if not ok:
-              sys.exit("vm/pin.json is not complete: run vm/pin-inputs.py and open a pull request")
+              sys.exit("vm/pin.json is not complete: run the vm-pin workflow and merge its pull request")
           print("commit=" + c)
           print("base_url=https://cloud.debian.org/images/cloud/trixie/%s/%s" % (folder, b["file"]))
           print("base_sha512=" + b["sha512"])
           print("go_url=https://go.dev/dl/go%s.linux-%s.tar.gz" % (go, arch))
           print("go_sha256=" + g["sha256"])
+          print("snapshot=" + p["debian_snapshot"])
           EOF
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -133,20 +135,25 @@ jobs:
           tar -xzf "$d/go.tar.gz" -C "$d"
           rm "$d/go.tar.gz"
 
+      # Without /dev/kvm (the arm64 runner may have none) the build runs under emulation: slower, and
+      # only once per release
       - name: Build the images
         env:
           ARCH: ${{ matrix.arch }}
+          SNAPSHOT: ${{ steps.pin.outputs.snapshot }}
         run: |
           sekimore-vm/image/build/qemu.sh --arch "$ARCH" --base "$RUNNER_TEMP/in/base/disk.raw" \
-            --go "$RUNNER_TEMP/in/go/bin/go" --out out --work "$RUNNER_TEMP/work"
+            --go "$RUNNER_TEMP/in/go/bin/go" --snapshot "$SNAPSHOT" --out out --work "$RUNNER_TEMP/work"
           echo "Key-like files left in the disks:"
           cat out/keys.txt
           ls -l out out/gw out/gw/boot out/zone
 
       - name: The corresponding source
+        env:
+          SNAPSHOT: ${{ steps.pin.outputs.snapshot }}
         run: |
           mkdir -p src
-          python3 -I sekimore-vm/image/build/sources.py out/licences.tsv sekimore-vm/third_party/sekimore-gw/pin.json src
+          python3 -I sekimore-vm/image/build/sources.py out/licences.tsv sekimore-vm/third_party/sekimore-gw/pin.json src "$SNAPSHOT"
           git -C sekimore-vm archive --format=tar.gz -o "$PWD/src/sekimore-vm.tar.gz" HEAD
           tar -cf sources.tar -C src .
           ls -l sources.tar

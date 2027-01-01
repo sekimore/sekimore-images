@@ -71,10 +71,10 @@ oras pull ghcr.io/sekimore/vm-images@sha256:<digest>
 ```
 
 - Built by `vm-release.yml` on GitHub's runners with QEMU, by sekimore-vm's `image/build/` at the commit in `vm/pin.json`.
-- Inputs pinned in `vm/pin.json`: the sekimore-vm commit, Debian's genericcloud image of a dated folder (sha512), Go (sha256). `vm/pin-inputs.py` fills it.
+- Inputs pinned in `vm/pin.json`: the sekimore-vm commit, Debian's genericcloud image of a dated folder (sha512), Go (sha256), the snapshot.debian.org time every Debian package comes from.
 - Each release has `vm-images.json`, the pin sekimore-vm takes, and the licence lists.
 - The disks carry no SSH host keys, machine ID or other per-computer secret: each computer makes its own at the first boot.
-- Packages come from Debian's mirrors when the images are built; `licences.tsv` records their versions.
+- The images keep deb.debian.org in their apt sources, for updates after the build.
 
 ## Release
 
@@ -86,9 +86,13 @@ Workflows run only on a `dev-v*` tag. A manual run must start from such a tag an
 
 VM images:
 
-```
-git tag vm-v0.1.0 && git push origin vm-v0.1.0
-```
+1. Actions → vm-pin → Run workflow (inputs left empty take the newest). Review and merge its pull request.
+2. Actions → vm-release → Run workflow on `main`: a dry run.
+3. The tag:
+
+   ```
+   git tag vm-v0.1.0 && git push origin vm-v0.1.0
+   ```
 
 A manual run of `vm-release.yml` from anything but a `vm-v*` tag is a dry run: it builds both architectures and keeps the files as run artifacts for a day. `vm/push.py` puts every blob before any tag, and refuses a tag that holds another manifest (a version is published once); a publish job that failed while tagging can run again.
 

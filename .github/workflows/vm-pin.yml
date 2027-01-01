@@ -1,0 +1,66 @@
+# Pins the inputs of the VM images (vm/pin.json) and opens a pull request with them, for a person to
+# review and merge before a `vm-v*` tag (sekimore-vm Issue #240). By hand only. Each input that is
+# left empty takes the newest: sekimore-vm's main, trixie's newest cloud image folder, Go's newest
+# stable release, today's snapshot.debian.org.
+name: vm-pin
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "sekimore-vm commit (40 hex digits; empty: the head of main)"
+        default: ""
+      debian:
+        description: "Debian cloud image folder (20261215-2345; empty: the newest)"
+        default: ""
+      go:
+        description: "Go release (1.25.14; empty: the newest stable)"
+        default: ""
+      snapshot:
+        description: "snapshot.debian.org time (20270101T000000Z; empty: today 00:00 UTC)"
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  pin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Pin
+        env:
+          COMMIT: ${{ inputs.commit }}
+          DEBIAN: ${{ inputs.debian }}
+          GO_VERSION: ${{ inputs.go }}
+          SNAPSHOT: ${{ inputs.snapshot }}
+        run: |
+          if [ -z "$COMMIT" ]; then
+            COMMIT=$(git ls-remote https://github.com/sekimore/sekimore-vm.git refs/heads/main | cut -f1)
+          fi
+          python3 -I vm/pin-inputs.py --commit "$COMMIT" --debian "$DEBIAN" --go "$GO_VERSION" --snapshot "$SNAPSHOT" | tee "$RUNNER_TEMP/summary"
+          git diff --stat
+
+      - name: Pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN: ${{ github.run_number }}
+        run: |
+          if git diff --quiet; then echo "vm/pin.json is already these inputs"; exit 0; fi
+          b="sekimore/vm-pin-$RUN"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$b"
+          git commit -q -m "vm/pin.json: $(cat "$RUNNER_TEMP/summary")" vm/pin.json
+          git push -q origin "$b"
+          {
+            echo "Inputs of the VM images, pinned by the vm-pin workflow (run $RUN): $(cat "$RUNNER_TEMP/summary")."
+            echo
+            echo "Read the diff, merge, then a manual run of vm-release (a dry run) and the \`vm-v*\` tag."
+          } > "$RUNNER_TEMP/body"
+          gh pr create --base main --head "$b" --title "vm/pin.json: new inputs of the VM images" --body-file "$RUNNER_TEMP/body"
