@@ -1,5 +1,6 @@
-# Pins the inputs of the VM images (vm/pin.json) and opens a pull request with them, for a person to
-# review and merge before a `vm-v*` tag (sekimore-vm Issue #240). By hand only. Each input that is
+# Pins the inputs of the VM images (vm/pin.json) and pushes them to a branch, for a pull request that
+# a person opens (Actions may not open one in this org), reviews and merges before a `vm-v*` tag
+# (sekimore-vm Issue #240). The log and the run's summary have the text of the pull request. By hand only. Each input that is
 # left empty takes the newest: sekimore-vm's main, trixie's newest cloud image folder, Go's newest
 # stable release, today's snapshot.debian.org.
 name: vm-pin
@@ -32,7 +33,6 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
-      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -51,9 +51,8 @@ jobs:
             --snapshot "$SNAPSHOT" --summary "$RUNNER_TEMP/body-inputs" | tee "$RUNNER_TEMP/summary"
           git diff --stat
 
-      - name: Pull request
+      - name: Branch
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN: ${{ github.run_number }}
         run: |
           if git diff --quiet; then echo "vm/pin.json is already these inputs"; exit 0; fi
@@ -70,4 +69,6 @@ jobs:
             echo
             echo "Read the diff, merge, then a manual run of vm-release (a dry run) and the \`vm-v*\` tag."
           } > "$RUNNER_TEMP/body"
-          gh pr create --base main --head "$b" --title "vm/pin.json: new inputs of the VM images" --body-file "$RUNNER_TEMP/body"
+          { echo "Branch \`$b\`: open a pull request \"vm/pin.json: new inputs of the VM images\" with this text."; echo; cat "$RUNNER_TEMP/body"; } >> "$GITHUB_STEP_SUMMARY"
+          echo "branch: $b"
+          cat "$RUNNER_TEMP/body"

@@ -71,7 +71,7 @@ oras pull ghcr.io/sekimore/vm-images@sha256:<digest>
 ```
 
 - Built by `vm-release.yml` on GitHub's runners with QEMU, by sekimore-vm's `image/build/` at the commit in `vm/pin.json`.
-- Inputs pinned in `vm/pin.json`: the sekimore-vm commit, Debian's genericcloud image of a dated folder (sha512 from its `SHA512SUMS`, signed by the key in `vm/keys/`), Go (sha256), Rust (version), the snapshot.debian.org time every Debian package comes from.
+- Inputs pinned in `vm/pin.json`: the sekimore-vm commit, Debian's genericcloud image of a dated folder (sha512 from its `SHA512SUMS`; Debian signs none for its cloud images, so a person compares them in the pull request), Go (sha256), Rust (version), the snapshot.debian.org time every Debian package comes from.
 - Each release has `vm-images.json`, the pin sekimore-vm takes, and the licence lists.
 - The disks carry no SSH host keys, machine ID or other per-computer secret: each computer makes its own at the first boot.
 - The images keep deb.debian.org in their apt sources, for updates after the build.
@@ -86,7 +86,7 @@ Workflows run only on a `dev-v*` tag. A manual run must start from such a tag an
 
 VM images:
 
-1. Actions → vm-pin → Run workflow (inputs left empty take the newest). Review and merge its pull request.
+1. Actions → vm-pin → Run workflow (inputs left empty take the newest). It pushes `sekimore/vm-pin-<run>`; open a pull request from it with the text in the run's summary, compare the checksums, merge.
 2. Actions → vm-release → Run workflow on `main`: a dry run.
 3. The tag. Its publish job waits for a person's approval (environment `vm-release`):
 

@@ -1,37 +1,33 @@
 #!/usr/bin/env python3
 """Pins the inputs of the VM images in vm/pin.json: the sekimore-vm commit, Debian's genericcloud
 image of a dated folder, the Go toolchain, the Rust toolchain, the snapshot.debian.org time the
-packages come from. The vm-pin workflow runs it and opens a pull request with the result.
-Standard library, and gpg for the signature of Debian's checksums.
+packages come from. The vm-pin workflow runs it; a person opens the pull request.
+Standard library only.
 
-  vm/pin-inputs.py --commit <sekimore-vm commit> [--debian <20261215-2345>] [--go <1.25.14>]
+  vm/pin-inputs.py --commit <sekimore-vm commit> [--debian <20261231-2709>] [--go <1.25.14>]
                    [--rust <1.92.0>] [--snapshot <20270101T000000Z>] [--summary <file>]
 
 Without --debian, the newest dated folder of trixie's cloud images; without --go, go.dev's newest
 stable release; without --rust, the newest stable Rust; without --snapshot, today at 00:00 UTC.
 
-The sha512 of the Debian images come from the folder's SHA512SUMS, whose signature
-(SHA512SUMS.sign) must be good by the key in vm/keys/debian-cloud-images.asc (one key, with the
-fingerprint in vm/keys/debian-cloud-images.fingerprint), and nothing else.
-The Go sha256 come from go.dev's list: the summary (--summary, for the pull request) shows them for
-a person to compare. The release workflow then takes nothing else.
+The sha512 of the Debian images come from the folder's SHA512SUMS over HTTPS: Debian signs no
+checksums of its cloud images (no SHA512SUMS.sign), so the summary (--summary, for the pull
+request) shows them, and the Go sha256, for a person to compare with the official pages. Every
+Debian package of the build comes from the signed snapshot.debian.org archive. The release
+workflow then takes nothing else.
 """
 import argparse
 import datetime
 import json
 import os
 import re
-import subprocess
 import sys
-import tempfile
 import urllib.request
 
 DEBIAN = "https://cloud.debian.org/images/cloud/trixie"
 GO = "https://go.dev/dl/?mode=json"
 RUST = "https://static.rust-lang.org/dist/channel-rust-stable.toml"
 SNAPSHOT = "https://snapshot.debian.org/archive/debian/%s/dists/trixie/InRelease"
-KEY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keys", "debian-cloud-images.asc")
-FPR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keys", "debian-cloud-images.fingerprint")
 UA = {"User-Agent": "sekimore-images-pin"}
 
 
@@ -65,46 +61,12 @@ def newest_rust(channel):
     return m.group(1)
 
 
-def verified_sums(sums, sign, key=KEY, fpr_file=FPR):
-    """SHA512SUMS as {file: sha512}, when its detached signature is good by the pinned key: the key
-    file holds exactly one primary key, whose fingerprint is the pinned one, and gpgv's VALIDSIG
-    names that primary key."""
-    for f in (key, fpr_file):
-        if not os.path.exists(f):
-            sys.exit("no %s: the key that signs Debian's cloud images is not pinned yet" % f)
-    want = open(fpr_file).read().split()
-    if len(want) != 1 or not re.fullmatch(r"[0-9A-F]{40}|[0-9A-F]{64}", want[0]):
-        sys.exit("%s: not one fingerprint (40 or 64 upper-case hex digits)" % fpr_file)
-    want = want[0]
-    with tempfile.TemporaryDirectory() as d:
-        # its own GNUPGHOME: no keyring of the runner counts
-        env = dict(os.environ, GNUPGHOME=d)
-        shown = subprocess.run(["gpg", "--batch", "--with-colons", "--show-keys", key], capture_output=True, text=True, env=env, check=True).stdout
-        lines = shown.splitlines()
-        pubs = [i for i, line in enumerate(lines) if line.startswith("pub:")]
-        if len(pubs) != 1:
-            sys.exit("%s: %d keys, not one" % (key, len(pubs)))
-        fprs = [line.split(":")[9] for line in lines[pubs[0] + 1:] if line.startswith("fpr:")]
-        if not fprs or fprs[0] != want:
-            sys.exit("%s: the key is %s, not the pinned %s" % (key, fprs[0] if fprs else "?", want))
-        ring = os.path.join(d, "ring.gpg")
-        with open(key, "rb") as k, open(ring, "wb") as r:
-            subprocess.run(["gpg", "--batch", "--dearmor"], stdin=k, stdout=r, check=True, env=env)
-        for name, b in (("SHA512SUMS", sums), ("SHA512SUMS.sign", sign)):
-            with open(os.path.join(d, name), "wb") as f:
-                f.write(b)
-        v = subprocess.run(["gpgv", "--status-fd", "1", "--keyring", ring, os.path.join(d, "SHA512SUMS.sign"), os.path.join(d, "SHA512SUMS")],
-                           capture_output=True, text=True, env=env)
-        if v.returncode != 0:
-            sys.exit("SHA512SUMS: the signature is not good by %s:\n%s" % (key, v.stderr))
-        # [GNUPG:] VALIDSIG <key fpr> <date> <time> <expire> <ver> <r> <pk algo> <hash algo> <class> <primary fpr>
-        valid = [line.split() for line in v.stdout.splitlines() if line.startswith("[GNUPG:] VALIDSIG ")]
-        if len(valid) != 1 or valid[0][-1] != want:
-            sys.exit("SHA512SUMS: not signed by the pinned key %s:\n%s" % (want, v.stdout))
+def sums_of(text):
+    """SHA512SUMS as {file: sha512}."""
     out = {}
-    for line in sums.decode().splitlines():
+    for line in text.decode().splitlines():
         parts = line.split()
-        if len(parts) == 2:
+        if len(parts) == 2 and re.fullmatch(r"[0-9a-f]{128}", parts[0]):
             out[parts[1]] = parts[0]
     return out
 
@@ -123,7 +85,7 @@ def main():
         sys.exit("--commit: the full 40 hex digits")
     debian = o.debian or newest_folder(get(DEBIAN + "/").decode("utf-8", "replace"))
     if not re.fullmatch(r"[0-9]{8}-[0-9]{4}", debian):
-        sys.exit("--debian: a dated folder such as 20261215-2345, not latest")
+        sys.exit("--debian: a dated folder such as 20261231-2709, not latest")
     releases = json.loads(get(GO + "&include=all"))
     go = o.go or newest_go(json.loads(get(GO)))
     if not re.fullmatch(r"1\.[0-9]+\.[0-9]+", go):
@@ -138,11 +100,13 @@ def main():
     get(SNAPSHOT % snap)
     p = json.load(open(o.pin))
     folder = "%s/%s" % (DEBIAN, debian)
-    sums = verified_sums(get(folder + "/SHA512SUMS"), get(folder + "/SHA512SUMS.sign"))
+    sums = sums_of(get(folder + "/SHA512SUMS"))
     p["sekimore_vm"]["commit"] = o.commit
     p["base"]["folder"] = debian
     for arch in ("amd64", "arm64"):
-        f = p["base"][arch]["file"]
+        # a dated folder names its files with the date: debian-13-genericcloud-amd64-20261231-2709.tar.xz
+        f = "debian-13-genericcloud-%s-%s.tar.xz" % (arch, debian)
+        p["base"][arch]["file"] = f
         if f not in sums:
             sys.exit("%s is not in %s/SHA512SUMS" % (f, folder))
         p["base"][arch]["sha512"] = sums[f]
@@ -163,7 +127,9 @@ def main():
     if o.summary:
         with open(o.summary, "w") as f:
             f.write(line + "\n\n")
-            f.write("- Debian: `SHA512SUMS` of %s/, its signature good by `vm/keys/debian-cloud-images.asc`.\n" % folder)
+            f.write("- Debian's genericcloud images, from %s/SHA512SUMS (Debian signs no checksums of its cloud images: compare there before merging):\n" % folder)
+            for arch in ("amd64", "arm64"):
+                f.write("  - `%s` sha512 `%s`\n" % (p["base"][arch]["file"], p["base"][arch]["sha512"]))
             f.write("- Go %s, from go.dev's list: compare with https://go.dev/dl/ before merging.\n" % go)
             for arch in ("amd64", "arm64"):
                 f.write("  - `go%s.linux-%s.tar.gz` sha256 `%s`\n" % (go, arch, p["go"][arch]["sha256"]))
