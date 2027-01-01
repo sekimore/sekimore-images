@@ -1,18 +1,30 @@
 {
   "sekimore_vm": {
     "repository": "sekimore/sekimore-vm",
-    "commit": ""
+    "commit": "343df0a2315610a995e62ca62b141561c08f5fa1"
   },
   "base": {
-    "folder": "",
-    "amd64": {"file": "", "sha512": ""},
-    "arm64": {"file": "", "sha512": ""}
+    "folder": "20261231-2709",
+    "amd64": {
+      "file": "debian-13-genericcloud-amd64-20261231-2709.tar.xz",
+      "sha512": "3cfaeb8388d6bf91b5b1128b704e44b14b6bc242c3bb04094727576ad4fd2e38b15f97d1d269069ab1dae5bfddb5b39352c3f190bfbaab9609d097d655b9086d"
+    },
+    "arm64": {
+      "file": "debian-13-genericcloud-arm64-20261231-2709.tar.xz",
+      "sha512": "24912520b41238ae58c2189492ca14153d64b03608caaea0ae86f84b286390e7405421e4ef231e3617d5045b034f12a8ca937474031a3e0414bf60a54d5313d4"
+    }
   },
   "go": {
-    "version": "",
-    "amd64": {"sha256": ""},
-    "arm64": {"sha256": ""}
+    "version": "1.27.5",
+    "amd64": {
+      "sha256": "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91"
+    },
+    "arm64": {
+      "sha256": "6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb"
+    }
   },
-  "rust": {"version": ""},
-  "debian_snapshot": ""
+  "rust": {
+    "version": "1.101.0"
+  },
+  "debian_snapshot": "20270101T000000Z"
 }
