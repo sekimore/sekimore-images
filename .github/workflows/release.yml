@@ -55,7 +55,7 @@ jobs:
 
       - name: Refuse placeholders
         run: |
-          if grep -rIn 'PLACEHOLDER' dev/Dockerfile .github/workflows/release.yml | grep -v 'grep -rIn'; then
+          if grep -rIn -e '@[P]LACEHOLDER' -e 'sha256:[P]LACEHOLDER' dev/Dockerfile .github/workflows/release.yml; then
             echo "placeholder digest or action SHA found" >&2; exit 1
           fi
 
