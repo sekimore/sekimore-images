@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Pushes the VM images of one architecture to ghcr.io as OCI artifacts, in the form `oras push`
-writes (one layer per file, its path in org.opencontainers.image.title, the empty config), and
-prints the part of the pin sekimore-vm takes (Issue #240 of sekimore-vm). Standard library only.
+"""Pushes the VM images to ghcr.io as OCI artifacts, in the form `oras push` writes (one layer per
+file, its path in org.opencontainers.image.title, the empty config), and prints the pin
+sekimore-vm takes (Issue #240 of sekimore-vm). Standard library only.
 
-  vm/push.py <version> <arch> <images folder> <source tar> <sekimore-vm commit>
+  vm/push.py <version> <sekimore-vm commit> <arch>=<images folder>,<source tar> ...
 
 GITHUB_TOKEN and GITHUB_ACTOR authenticate. VM_REGISTRY_URL (http://127.0.0.1:<port>) is for the
-test only. First the source artifact (<version>-<arch>-source),
-then the images (<version>-<arch>), whose annotations name the source's digest. Refuses a tag
-that exists. Blobs go in chunks of 64 MiB.
+test only. Per architecture a source artifact (<version>-<arch>-source) and the images
+(<version>-<arch>), whose annotations name the source's digest.
+
+Every blob of every architecture goes up first (in chunks of 64 MiB), then the tags are looked
+at, all of them, then the manifests are put: a failure before the end leaves no tag. A tag that
+holds the very manifest this run makes counts as done, so a run that failed while putting them
+can run again; a tag that holds another is refused: a version is published once.
 """
 import base64
 import hashlib
@@ -45,18 +49,25 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(NoRedirect)
 
 
-def call(method, url, token, data=None, headers=None):
-    h = {"Authorization": "Bearer " + token}
-    h.update(headers or {})
-    req = urllib.request.Request(url, data=data, method=method, headers=h)
-    try:
-        with OPENER.open(req, timeout=600) as r:
-            return r.status, dict(r.headers), r.read()
-    except urllib.error.HTTPError as e:
-        return e.code, dict(e.headers), e.read()
-
-
 URL = os.environ.get("VM_REGISTRY_URL", "https://" + REGISTRY)
+# the registry's token; a new one when it has run out (an upload of gigabytes outlasts it)
+TOKEN = [None]
+
+
+def call(method, url, data=None, headers=None):
+    for again in (True, False):
+        h = {"Authorization": "Bearer " + TOKEN[0]}
+        h.update(headers or {})
+        req = urllib.request.Request(url, data=data, method=method, headers=h)
+        try:
+            with OPENER.open(req, timeout=600) as r:
+                return r.status, dict(r.headers), r.read()
+        except urllib.error.HTTPError as e:
+            if e.code == 401 and again:
+                e.read()
+                TOKEN[0] = token()
+                continue
+            return e.code, dict(e.headers), e.read()
 
 
 def token():
@@ -80,13 +91,13 @@ def sha_file(p):
     return "sha256:" + h.hexdigest()
 
 
-def push_blob(t, path=None, data=None):
+def push_blob(path=None, data=None):
     digest = sha_file(path) if path else "sha256:" + hashlib.sha256(data).hexdigest()
     size = os.path.getsize(path) if path else len(data)
-    s, _, _ = call("HEAD", "%s/blobs/%s" % (base(), digest), t)
+    s, _, _ = call("HEAD", "%s/blobs/%s" % (base(), digest))
     if s == 200:
         return digest, size
-    s, h, b = call("POST", "%s/blobs/uploads/" % base(), t, data=b"", headers={"Content-Length": "0"})
+    s, h, b = call("POST", "%s/blobs/uploads/" % base(), data=b"", headers={"Content-Length": "0"})
     if s != 202:
         sys.exit("start of an upload: HTTP %d %s" % (s, b[:300]))
     loc = urllib.parse.urljoin(base() + "/", h["Location"])
@@ -95,7 +106,7 @@ def push_blob(t, path=None, data=None):
     while start < size:
         chunk = f.read(CHUNK) if f else data[start:start + CHUNK]
         end = start + len(chunk) - 1
-        s, h, b = call("PATCH", loc, t, data=chunk, headers={
+        s, h, b = call("PATCH", loc, data=chunk, headers={
             "Content-Type": "application/octet-stream",
             "Content-Range": "%d-%d" % (start, end),
             "Content-Length": str(len(chunk)),
@@ -105,22 +116,13 @@ def push_blob(t, path=None, data=None):
         loc = urllib.parse.urljoin(base() + "/", h["Location"])
         start = end + 1
     sep = "&" if "?" in loc else "?"
-    s, _, b = call("PUT", "%s%sdigest=%s" % (loc, sep, urllib.parse.quote(digest)), t, data=b"", headers={"Content-Length": "0"})
+    s, _, b = call("PUT", "%s%sdigest=%s" % (loc, sep, urllib.parse.quote(digest)), data=b"", headers={"Content-Length": "0"})
     if s != 201:
         sys.exit("end of the upload of %s: HTTP %d %s" % (digest, s, b[:300]))
     return digest, size
 
 
-def free(t, tag):
-    s, _, _ = call("GET", "%s/manifests/%s" % (base(), tag), t, headers={"Accept": MANIFEST})
-    if s == 200:
-        sys.exit("%s:%s exists: a version is published once" % (REPO, tag))
-    if s != 404:
-        sys.exit("cannot tell whether %s:%s exists: HTTP %d" % (REPO, tag, s))
-
-
-def push_manifest(t, tag, layers, artifact, annotations):
-    push_blob(t, data=EMPTY)
+def manifest_body(layers, artifact, annotations):
     m = {
         "schemaVersion": 2,
         "mediaType": MANIFEST,
@@ -130,43 +132,53 @@ def push_manifest(t, tag, layers, artifact, annotations):
         "annotations": annotations,
     }
     body = json.dumps(m, separators=(",", ":"), sort_keys=True).encode()
-    s, _, b = call("PUT", "%s/manifests/%s" % (base(), tag), t, data=body, headers={"Content-Type": MANIFEST})
+    return body, "sha256:" + hashlib.sha256(body).hexdigest()
+
+
+def tag_state(tag, body):
+    """'free', 'same' (it holds body), or exits: another manifest, or no answer."""
+    s, _, b = call("GET", "%s/manifests/%s" % (base(), tag), headers={"Accept": MANIFEST})
+    if s == 404:
+        return "free"
+    if s == 200 and hashlib.sha256(b).digest() == hashlib.sha256(body).digest():
+        return "same"
+    if s == 200:
+        sys.exit("%s:%s holds another manifest: a version is published once" % (REPO, tag))
+    sys.exit("cannot tell whether %s:%s exists: HTTP %d" % (REPO, tag, s))
+
+
+def put_manifest(tag, body):
+    s, _, b = call("PUT", "%s/manifests/%s" % (base(), tag), data=body, headers={"Content-Type": MANIFEST})
     if s != 201:
         sys.exit("manifest %s: HTTP %d %s" % (tag, s, b[:300]))
-    return "sha256:" + hashlib.sha256(body).hexdigest()
 
 
-def layer(t, path, title, media):
-    d, n = push_blob(t, path=path)
+def layer(path, title, media):
+    d, n = push_blob(path=path)
     return {"mediaType": media, "digest": d, "size": n, "annotations": {"org.opencontainers.image.title": title}}
 
 
-def main(argv):
-    if len(argv) != 6:
-        sys.exit(__doc__)
-    version, arch, images, source_tar, commit = argv[1:]
-    if arch not in TARGETS:
-        sys.exit("arch: amd64 or arm64")
+WANTED = [("gw/disk.raw", True), ("gw/boot/vmlinuz", False), ("gw/boot/initrd.img", False),
+          ("gw/boot/boot.json", False), ("zone/disk.raw", True), ("licences.tsv", False)]
+
+
+def one_arch(version, commit, arch, images, source_tar):
+    """Pushes the blobs of one architecture; returns its manifests [(tag, body)] and its pin."""
     tag, stag = "%s-%s" % (version, arch), "%s-%s-source" % (version, arch)
-    t = token()
-    free(t, tag)
-    free(t, stag)
     common = {
         "org.opencontainers.image.source": SOURCE,
         "org.opencontainers.image.version": version,
         "org.opencontainers.image.revision": commit,
     }
-    src = [layer(t, source_tar, "sources.tar", "application/x-tar"),
-           layer(t, os.path.join(images, "licences.tsv"), "licences.tsv", "text/tab-separated-values")]
-    src_digest = push_manifest(t, stag, src, SOURCE_ARTIFACT, common)
+    src = [layer(source_tar, "sources.tar", "application/x-tar"),
+           layer(os.path.join(images, "licences.tsv"), "licences.tsv", "text/tab-separated-values")]
+    src_body, src_digest = manifest_body(src, SOURCE_ARTIFACT, common)
     files = json.load(open(os.path.join(images, "files.json")))
-    wanted = [("gw/disk.raw", True), ("gw/boot/vmlinuz", False), ("gw/boot/initrd.img", False),
-              ("gw/boot/boot.json", False), ("zone/disk.raw", True), ("licences.tsv", False)]
     layers, pins = [], []
-    for path, zst in wanted:
+    for path, zst in WANTED:
         title = path + ".zst" if zst else path
         media = DISK if zst else ("text/tab-separated-values" if path.endswith(".tsv") else "application/octet-stream")
-        lay = layer(t, os.path.join(images, title), title, media)
+        lay = layer(os.path.join(images, title), title, media)
         layers.append(lay)
         f = files[path]
         pin = {"title": title, "media_type": media, "blob": lay["digest"], "size": lay["size"],
@@ -176,10 +188,36 @@ def main(argv):
         pins.append(pin)
     ann = dict(common)
     ann["org.sekimore.vm-image.source"] = src_digest
-    digest = push_manifest(t, tag, layers, ARTIFACT, ann)
-    json.dump({"target": TARGETS[arch], "tag": tag, "manifest": digest, "files": pins}, sys.stdout, indent=2)
-    print()
+    body, digest = manifest_body(layers, ARTIFACT, ann)
     print("%s:%s %s (source %s %s)" % (REPO, tag, digest, stag, src_digest), file=sys.stderr)
+    return [(stag, src_body), (tag, body)], {"target": TARGETS[arch], "tag": tag, "manifest": digest, "files": pins}
+
+
+def main(argv):
+    if len(argv) < 4:
+        sys.exit(__doc__)
+    version, commit = argv[1:3]
+    arches = []
+    for a in argv[3:]:
+        arch, _, rest = a.partition("=")
+        images, _, source_tar = rest.partition(",")
+        if arch not in TARGETS or not images or not source_tar:
+            sys.exit("%r: <amd64|arm64>=<images folder>,<source tar>" % a)
+        arches.append((arch, images, source_tar))
+    TOKEN[0] = token()
+    push_blob(data=EMPTY)
+    manifests, targets = [], []
+    for arch, images, source_tar in arches:
+        m, pin = one_arch(version, commit, arch, images, source_tar)
+        manifests += m
+        targets.append(pin)
+    # the tags, all of them, before any is put
+    todo = [(tag, body) for tag, body in manifests if tag_state(tag, body) == "free"]
+    for tag, body in todo:
+        put_manifest(tag, body)
+    json.dump({"registry": REGISTRY, "repository": REPO, "version": version, "made_from": commit,
+               "targets": targets}, sys.stdout, indent=2)
+    print()
 
 
 if __name__ == "__main__":

@@ -90,7 +90,7 @@ VM images:
 git tag vm-v0.1.0 && git push origin vm-v0.1.0
 ```
 
-A manual run of `vm-release.yml` from anything but a `vm-v*` tag is a dry run: it builds both architectures and keeps the files as run artifacts for a day. `vm/push.py` refuses a version that exists.
+A manual run of `vm-release.yml` from anything but a `vm-v*` tag is a dry run: it builds both architectures and keeps the files as run artifacts for a day. `vm/push.py` puts every blob before any tag, and refuses a tag that holds another manifest (a version is published once); a publish job that failed while tagging can run again.
 
 ## Licence
 

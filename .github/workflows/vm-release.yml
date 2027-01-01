@@ -187,18 +187,12 @@ jobs:
           V: ${{ needs.version.outputs.version }}
         run: |
           commit=$(python3 -I -c 'import json; print(json.load(open("vm/pin.json"))["sekimore_vm"]["commit"])')
-          for arch in amd64 arm64; do
-            python3 -I vm/push.py "$V" "$arch" "a/images-$arch" "a/sources-$arch/sources.tar" "$commit" > "target-$arch.json"
-            cp "a/images-$arch/licences.tsv" "licences-$arch.tsv"
-          done
-          python3 -I - "$V" "$commit" <<'EOF' > vm-images.json
-          import json, sys
-          v, c = sys.argv[1:]
-          t = [json.load(open("target-%s.json" % a)) for a in ("arm64", "amd64")]
-          json.dump({"registry": "ghcr.io", "repository": "sekimore/vm-images", "version": v,
-                     "made_from": c, "targets": t}, sys.stdout, indent=2)
-          print()
-          EOF
+          # every blob of both, then the tags: a failure before the tags leaves none; one while tagging
+          # is finished by running the job again
+          python3 -I vm/push.py "$V" "$commit" \
+            "arm64=a/images-arm64,a/sources-arm64/sources.tar" \
+            "amd64=a/images-amd64,a/sources-amd64/sources.tar" > vm-images.json
+          for arch in amd64 arm64; do cp "a/images-$arch/licences.tsv" "licences-$arch.tsv"; done
           cat vm-images.json
 
       - name: GitHub Release
