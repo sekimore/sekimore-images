@@ -1,0 +1,220 @@
+# Builds the gw and zone VM images of sekimore-vm and publishes them to ghcr.io/sekimore/vm-images
+# (sekimore-vm Issue #240). Runs on a `vm-v*` tag, or by hand: a manual run from anything but such
+# a tag is a dry run that builds and keeps the files as run artifacts for a day, and pushes nothing.
+# Nothing runs on pull requests or pushes.
+name: vm-release
+
+on:
+  push:
+    tags: ["vm-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vm-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      publish: ${{ steps.v.outputs.publish }}
+    steps:
+      - id: v
+        env:
+          REF: ${{ github.ref }}
+          RUN: ${{ github.run_number }}
+        run: |
+          case "$REF" in
+            refs/tags/vm-v*)
+              v="${REF#refs/tags/vm-v}"
+              printf '%s' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || { echo "bad version: $v" >&2; exit 1; }
+              echo "version=$v" >> "$GITHUB_OUTPUT"; echo "publish=true" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "version=0.0.0-dry.$RUN" >> "$GITHUB_OUTPUT"; echo "publish=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+  build:
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Inputs (vm/pin.json)
+        id: pin
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          python3 -I - "$ARCH" <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, re, sys
+          arch = sys.argv[1]
+          p = json.load(open("vm/pin.json"))
+          c, folder, go = p["sekimore_vm"]["commit"], p["base"]["folder"], p["go"]["version"]
+          b, g = p["base"][arch], p["go"][arch]
+          ok = (re.fullmatch(r"[0-9a-f]{40}", c) and re.fullmatch(r"[0-9]{8}-[0-9]{4}", folder)
+                and re.fullmatch(r"[0-9a-f]{128}", b["sha512"]) and re.fullmatch(r"1\.[0-9]+\.[0-9]+", go)
+                and re.fullmatch(r"[0-9a-f]{64}", g["sha256"]))
+          if not ok:
+              sys.exit("vm/pin.json is not complete: run vm/pin-inputs.py and open a pull request")
+          print("commit=" + c)
+          print("base_url=https://cloud.debian.org/images/cloud/trixie/%s/%s" % (folder, b["file"]))
+          print("base_sha512=" + b["sha512"])
+          print("go_url=https://go.dev/dl/go%s.linux-%s.tar.gz" % (go, arch))
+          print("go_sha256=" + g["sha256"])
+          EOF
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: sekimore/sekimore-vm
+          ref: ${{ steps.pin.outputs.commit }}
+          path: sekimore-vm
+          persist-credentials: false
+
+      # dtolnay/rust-toolchain has no release tags; the commit is the head of its `stable` branch.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+
+      # Tools of the build, not parts of the images: Ubuntu's current packages.
+      - name: QEMU, firmware, socat, zstd
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          case "$ARCH" in
+            amd64) pkgs="qemu-system-x86 ovmf" ;;
+            arm64) pkgs="qemu-system-arm qemu-efi-aarch64" ;;
+          esac
+          sudo apt-get -q update
+          # shellcheck disable=SC2086
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -q install -y --no-install-recommends $pkgs socat zstd
+          sudo modprobe vhost_vsock
+          sudo chmod 0666 /dev/vhost-vsock
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+            echo "KVM: yes"
+          else
+            echo "::warning::no /dev/kvm on this runner: the $ARCH images are built under emulation"
+          fi
+          df -h "$RUNNER_TEMP"
+
+      - name: Debian's genericcloud image and Go, checked
+        env:
+          BASE_URL: ${{ steps.pin.outputs.base_url }}
+          BASE_SHA512: ${{ steps.pin.outputs.base_sha512 }}
+          GO_URL: ${{ steps.pin.outputs.go_url }}
+          GO_SHA256: ${{ steps.pin.outputs.go_sha256 }}
+        run: |
+          d="$RUNNER_TEMP/in"; mkdir -p "$d/base"
+          curl -fsSL --proto '=https' --retry 3 -o "$d/base.tar.xz" "$BASE_URL"
+          echo "$BASE_SHA512  $d/base.tar.xz" | sha512sum -c -
+          tar -xJf "$d/base.tar.xz" -C "$d/base"
+          test -f "$d/base/disk.raw"
+          rm "$d/base.tar.xz"
+          curl -fsSL --proto '=https' --retry 3 -o "$d/go.tar.gz" "$GO_URL"
+          echo "$GO_SHA256  $d/go.tar.gz" | sha256sum -c -
+          tar -xzf "$d/go.tar.gz" -C "$d"
+          rm "$d/go.tar.gz"
+
+      - name: Build the images
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          sekimore-vm/image/build/qemu.sh --arch "$ARCH" --base "$RUNNER_TEMP/in/base/disk.raw" \
+            --go "$RUNNER_TEMP/in/go/bin/go" --out out --work "$RUNNER_TEMP/work"
+          echo "Key-like files left in the disks:"
+          cat out/keys.txt
+          ls -l out out/gw out/gw/boot out/zone
+
+      - name: The corresponding source
+        run: |
+          mkdir -p src
+          python3 -I sekimore-vm/image/build/sources.py out/licences.tsv sekimore-vm/third_party/sekimore-gw/pin.json src
+          git -C sekimore-vm archive --format=tar.gz -o "$PWD/src/sekimore-vm.tar.gz" HEAD
+          tar -cf sources.tar -C src .
+          ls -l sources.tar
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: images-${{ matrix.arch }}
+          path: out
+          retention-days: 1
+          compression-level: 0
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sources-${{ matrix.arch }}
+          path: sources.tar
+          retention-days: 1
+          compression-level: 0
+
+  publish:
+    needs: [version, build]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: a
+
+      - name: Push to ghcr.io/sekimore/vm-images
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          V: ${{ needs.version.outputs.version }}
+        run: |
+          commit=$(python3 -I -c 'import json; print(json.load(open("vm/pin.json"))["sekimore_vm"]["commit"])')
+          for arch in amd64 arm64; do
+            python3 -I vm/push.py "$V" "$arch" "a/images-$arch" "a/sources-$arch/sources.tar" "$commit" > "target-$arch.json"
+            cp "a/images-$arch/licences.tsv" "licences-$arch.tsv"
+          done
+          python3 -I - "$V" "$commit" <<'EOF' > vm-images.json
+          import json, sys
+          v, c = sys.argv[1:]
+          t = [json.load(open("target-%s.json" % a)) for a in ("arm64", "amd64")]
+          json.dump({"registry": "ghcr.io", "repository": "sekimore/vm-images", "version": v,
+                     "made_from": c, "targets": t}, sys.stdout, indent=2)
+          print()
+          EOF
+          cat vm-images.json
+
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          V: ${{ needs.version.outputs.version }}
+          SHA: ${{ github.sha }}
+        run: |
+          {
+            echo "VM images for sekimore-vm, at ghcr.io/sekimore/vm-images (pin by digest)."
+            echo
+            echo "To pin them in sekimore-vm: replace third_party/vm-images/pin.json with vm-images.json."
+            echo
+            echo "Each image artifact has a source artifact (the tag with -source): the corresponding source of every package in it, and licences.tsv."
+          } > notes.md
+          case "$V" in *-*) pre=--prerelease ;; *) pre= ;; esac
+          # shellcheck disable=SC2086
+          gh release create "vm-v$V" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "vm $V" --notes-file notes.md $pre \
+            vm-images.json licences-amd64.tsv licences-arm64.tsv

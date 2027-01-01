@@ -55,6 +55,27 @@ docker buildx build --build-arg CHROMIUM=1 dev
 - The AWS CLI zip is checked with its GPG signature against the AWS CLI team key embedded in the repository (fingerprint in the Dockerfile; the key expires 2027-07-01).
 - oh-my-zsh and its three plugins are pinned by commit.
 
+## vm-images
+
+The gw and zone VM images of [sekimore-vm](https://github.com/sekimore/sekimore-vm), as OCI artifacts in
+`ghcr.io/sekimore/vm-images`. sekimore-vm pins them by digest and fetches them itself (`sekimore-vm fetch`).
+
+| Tag | What |
+|---|---|
+| `X.Y.Z-arm64` | for Apple silicon: `gw/disk.raw.zst`, `gw/boot/{vmlinuz,initrd.img,boot.json}`, `zone/disk.raw.zst`, `licences.tsv` |
+| `X.Y.Z-amd64` | the same for Windows x64 |
+| `X.Y.Z-<arch>-source` | the corresponding source of every package in it (`sources.tar`: Debian source packages, sekimore-vm and sekimore-gw), and `licences.tsv` |
+
+```
+oras pull ghcr.io/sekimore/vm-images@sha256:<digest>
+```
+
+- Built by `vm-release.yml` on GitHub's runners with QEMU, by sekimore-vm's `image/build/` at the commit in `vm/pin.json`.
+- Inputs pinned in `vm/pin.json`: the sekimore-vm commit, Debian's genericcloud image of a dated folder (sha512), Go (sha256). `vm/pin-inputs.py` fills it.
+- Each release has `vm-images.json`, the pin sekimore-vm takes, and the licence lists.
+- The disks carry no SSH host keys, machine ID or other per-computer secret: each computer makes its own at the first boot.
+- Packages come from Debian's mirrors when the images are built; `licences.tsv` records their versions.
+
 ## Release
 
 ```
@@ -62,6 +83,14 @@ git tag dev-v0.1.0 && git push origin dev-v0.1.0
 ```
 
 Workflows run only on a `dev-v*` tag. A manual run must start from such a tag and refuses to overwrite a published version.
+
+VM images:
+
+```
+git tag vm-v0.1.0 && git push origin vm-v0.1.0
+```
+
+A manual run of `vm-release.yml` from anything but a `vm-v*` tag is a dry run: it builds both architectures and keeps the files as run artifacts for a day. `vm/push.py` refuses a version that exists.
 
 ## Licence
 
