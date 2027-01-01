@@ -128,8 +128,8 @@ RUN if [ -n "$AWS" ]; then \
    curl -fsSL -o /tmp/aws.zip.sig "$url.sig"; \
    export GNUPGHOME; GNUPGHOME=$(mktemp -d); \
    gpg --batch --quiet --import /tmp/aws-cli-team.asc; \
-   gpg --batch --with-colons --fingerprint | grep -q "^fpr:::::::::$AWSCLI_SIGNER_FPR:"; \
-   gpg --batch --status-fd 1 --verify /tmp/aws.zip.sig /tmp/aws.zip | grep -q "^\[GNUPG:\] VALIDSIG $AWSCLI_SIGNER_FPR "; \
+   gpg --batch --with-colons --fingerprint | grep "^fpr:::::::::$AWSCLI_SIGNER_FPR:" > /dev/null; \
+   gpg --batch --status-fd 1 --verify /tmp/aws.zip.sig /tmp/aws.zip | grep "^\[GNUPG:\] VALIDSIG $AWSCLI_SIGNER_FPR " > /dev/null; \
    unzip -q /tmp/aws.zip -d /tmp; \
    /tmp/aws/install > /dev/null; \
    rm -rf /tmp/aws.zip /tmp/aws.zip.sig /tmp/aws "${GNUPGHOME:?}"; \

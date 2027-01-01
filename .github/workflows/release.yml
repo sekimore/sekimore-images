@@ -22,6 +22,9 @@ jobs:
     # A manual run must start from a dev-v* tag, never from a branch.
     if: startsWith(github.ref, 'refs/tags/dev-v')
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
@@ -33,15 +36,26 @@ jobs:
           printf '%s' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || { echo "bad version: $v" >&2; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       # A manual run must not overwrite a published version (and so not `latest` either).
+      # Only "not found" means free; any other failure stops the run.
       - name: Refuse to overwrite a published version
         if: github.event_name == 'workflow_dispatch'
         env:
           V: ${{ steps.v.outputs.version }}
         run: |
-          if docker buildx imagetools inspect "$IMAGE:$V" > /dev/null 2>&1; then
+          if out=$(docker buildx imagetools inspect "$IMAGE:$V" 2>&1); then
             echo "$IMAGE:$V already exists" >&2; exit 1
           fi
+          case "$out" in
+            *"not found"*) ;;
+            *) echo "cannot tell whether $IMAGE:$V exists: $out" >&2; exit 1 ;;
+          esac
 
   build:
     needs: version
