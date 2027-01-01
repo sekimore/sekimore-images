@@ -16,6 +16,9 @@ on:
       go:
         description: "Go release (1.25.14; empty: the newest stable)"
         default: ""
+      rust:
+        description: "Rust release (1.92.0; empty: the newest stable)"
+        default: ""
       snapshot:
         description: "snapshot.debian.org time (20270101T000000Z; empty: today 00:00 UTC)"
         default: ""
@@ -38,12 +41,14 @@ jobs:
           COMMIT: ${{ inputs.commit }}
           DEBIAN: ${{ inputs.debian }}
           GO_VERSION: ${{ inputs.go }}
+          RUST_VERSION: ${{ inputs.rust }}
           SNAPSHOT: ${{ inputs.snapshot }}
         run: |
           if [ -z "$COMMIT" ]; then
             COMMIT=$(git ls-remote https://github.com/sekimore/sekimore-vm.git refs/heads/main | cut -f1)
           fi
-          python3 -I vm/pin-inputs.py --commit "$COMMIT" --debian "$DEBIAN" --go "$GO_VERSION" --snapshot "$SNAPSHOT" | tee "$RUNNER_TEMP/summary"
+          python3 -I vm/pin-inputs.py --commit "$COMMIT" --debian "$DEBIAN" --go "$GO_VERSION" --rust "$RUST_VERSION" \
+            --snapshot "$SNAPSHOT" --summary "$RUNNER_TEMP/body-inputs" | tee "$RUNNER_TEMP/summary"
           git diff --stat
 
       - name: Pull request
@@ -59,7 +64,9 @@ jobs:
           git commit -q -m "vm/pin.json: $(cat "$RUNNER_TEMP/summary")" vm/pin.json
           git push -q origin "$b"
           {
-            echo "Inputs of the VM images, pinned by the vm-pin workflow (run $RUN): $(cat "$RUNNER_TEMP/summary")."
+            echo "Inputs of the VM images, pinned by the vm-pin workflow (run $RUN)."
+            echo
+            cat "$RUNNER_TEMP/body-inputs"
             echo
             echo "Read the diff, merge, then a manual run of vm-release (a dry run) and the \`vm-v*\` tag."
           } > "$RUNNER_TEMP/body"

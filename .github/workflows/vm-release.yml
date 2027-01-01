@@ -70,7 +70,8 @@ jobs:
           ok = (re.fullmatch(r"[0-9a-f]{40}", c) and re.fullmatch(r"[0-9]{8}-[0-9]{4}", folder)
                 and re.fullmatch(r"[0-9a-f]{128}", b["sha512"]) and re.fullmatch(r"1\.[0-9]+\.[0-9]+", go)
                 and re.fullmatch(r"[0-9a-f]{64}", g["sha256"])
-                and re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", p["debian_snapshot"]))
+                and re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", p["debian_snapshot"])
+                and re.fullmatch(r"1\.[0-9]+\.[0-9]+", p["rust"]["version"]))
           if not ok:
               sys.exit("vm/pin.json is not complete: run the vm-pin workflow and merge its pull request")
           print("commit=" + c)
@@ -79,6 +80,7 @@ jobs:
           print("go_url=https://go.dev/dl/go%s.linux-%s.tar.gz" % (go, arch))
           print("go_sha256=" + g["sha256"])
           print("snapshot=" + p["debian_snapshot"])
+          print("rust=" + p["rust"]["version"])
           EOF
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -89,9 +91,10 @@ jobs:
           persist-credentials: false
 
       # dtolnay/rust-toolchain has no release tags; the commit is the head of its `stable` branch.
+      # The toolchain is the pinned version, not whatever stable is on the day.
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          toolchain: stable
+          toolchain: ${{ steps.pin.outputs.rust }}
 
       # Tools of the build, not parts of the images: Ubuntu's current packages.
       - name: QEMU, firmware, socat, zstd
@@ -176,6 +179,8 @@ jobs:
     needs: [version, build]
     if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-24.04
+    # a person approves the push to ghcr (Settings → Environments → vm-release, with reviewers)
+    environment: vm-release
     permissions:
       contents: write
       packages: write
