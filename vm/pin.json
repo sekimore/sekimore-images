@@ -1,7 +1,7 @@
 {
   "sekimore_vm": {
     "repository": "sekimore/sekimore-vm",
-    "commit": "343df0a2315610a995e62ca62b141561c08f5fa1"
+    "commit": "e6c99713972c3bc32520e482f89612e1d91f7d09"
   },
   "base": {
     "folder": "20261231-2709",
@@ -26,5 +26,5 @@
   "rust": {
     "version": "1.101.0"
   },
-  "debian_snapshot": "20270101T000000Z"
+  "debian_snapshot": "20270102T000000Z"
 }
