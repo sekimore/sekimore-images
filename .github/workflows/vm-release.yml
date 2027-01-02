@@ -104,7 +104,7 @@ jobs:
         run: |
           case "$ARCH" in
             amd64) pkgs="qemu-system-x86 ovmf" ;;
-            arm64) pkgs="qemu-system-arm qemu-efi-aarch64" ;;
+            arm64) pkgs="qemu-system-arm qemu-efi-aarch64 ipxe-qemu" ;;  # ipxe-qemu: the NICs' option ROMs, only recommended by qemu-system-arm
           esac
           sudo apt-get -q update
           # shellcheck disable=SC2086
