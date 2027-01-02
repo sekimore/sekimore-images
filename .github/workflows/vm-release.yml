@@ -146,7 +146,7 @@ jobs:
           ARCH: ${{ matrix.arch }}
           SNAPSHOT: ${{ steps.pin.outputs.snapshot }}
         run: |
-          sekimore-vm/image/build/qemu.sh --arch "$ARCH" --base "$RUNNER_TEMP/in/base/disk.raw" \
+          bash sekimore-vm/image/build/qemu.sh --arch "$ARCH" --base "$RUNNER_TEMP/in/base/disk.raw" \
             --go "$RUNNER_TEMP/in/go/bin/go" --snapshot "$SNAPSHOT" --out out --work "$RUNNER_TEMP/work"
           echo "Key-like files left in the disks:"
           cat out/keys.txt
