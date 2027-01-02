@@ -1,7 +1,7 @@
 {
   "sekimore_vm": {
     "repository": "sekimore/sekimore-vm",
-    "commit": "343df0a2315610a995e62ca62b141561c08f5fa1"
+    "commit": "38e0fe4a28be26109379aa3303fced3083c2ae9f"
   },
   "base": {
     "folder": "20261231-2709",
