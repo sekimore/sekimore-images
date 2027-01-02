@@ -19,7 +19,6 @@ workflow then takes nothing else.
 import argparse
 import datetime
 import json
-import os
 import re
 import sys
 import urllib.request
