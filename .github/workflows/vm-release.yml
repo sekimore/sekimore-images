@@ -191,8 +191,6 @@ jobs:
       - name: Build the images
         env:
           SNAPSHOT: ${{ steps.pin.outputs.snapshot }}
-          # empty in build-amd64, which does not need gw-cross
-          GW_SUMS: ${{ needs.gw-cross.outputs.sums_sha256 }}
         run: |
           # arm64: the gw VM installs the cross-built sekimore-gw; qemu.sh checks every file of the
           # artifact against the sha256 of its SHA256SUMS the gw-cross job gave (a job output)
@@ -236,6 +234,8 @@ jobs:
       contents: read
     env:
       ARCH: arm64
+      # the sha256 of the gw-cross artifact's SHA256SUMS, for the Build step
+      GW_SUMS: ${{ needs.gw-cross.outputs.sums_sha256 }}
     steps: *build
 
   publish:
